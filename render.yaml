@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: buk-marcaje
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app
+    envVars:
+      - key: BUK_EMAIL
+        sync: false
+      - key: BUK_PASSWORD
+        sync: false
+      - key: APP_SECRET
+        sync: false
+      - key: JOB_ID
+        value: "354"
