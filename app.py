@@ -106,7 +106,7 @@ def marcar(sentido="ENTRADA"):
 
     resp = session.post(marcaje_url, data=payload, headers=headers)
 
-    if resp.status_code in (200, 201, 302):
+    if resp.status_code in (200, 201, 204, 302):
         return {"ok": True, "sentido": sentido, "status": resp.status_code}
     else:
         return {
