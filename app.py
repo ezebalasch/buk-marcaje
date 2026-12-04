@@ -202,9 +202,13 @@ def marcar(sentido="ENTRADA"):
     """POST alineado al cURL del navegador (form duplicado + ic-id de Intercooler)."""
     session = requests.Session()
     session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+        # Mismo user-agent y client hints que el navegador que marca bien (Chrome móvil en Android).
+        "User-Agent": "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "es-US,es;q=0.9,en-US;q=0.8,en;q=0.7,es-419;q=0.6",
+        "sec-ch-ua": '"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"',
+        "sec-ch-ua-mobile": "?1",
+        "sec-ch-ua-platform": '"Android"',
     })
 
     ok, error = login(session)
@@ -250,6 +254,10 @@ def marcar(sentido="ENTRADA"):
         "X-HTTP-Method-Override": "POST",
         "X-IC-Request": "true",
         "X-Requested-With": "XMLHttpRequest",
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Site": "same-origin",
+        "Priority": "u=1, i",
     }
 
     resp = session.post(marcaje_url, data=payload, headers=headers)
@@ -270,6 +278,7 @@ def marcar(sentido="ENTRADA"):
         "ic-id-from-page": ic_from_page,
         "job_id": job_id,
         "job_id-from-page": job_from_page,
+        "form-found": soup.find("form", id="web-marking-form") is not None,
         "body": body_text,
     }
 
