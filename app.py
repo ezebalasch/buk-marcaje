@@ -150,21 +150,36 @@ IC_ATTRS = (
 )
 
 
+def _job_id_from_form(form):
+    """Lee el trabajo del form de marcaje. Buk usa job[job_id] (antes job_id); puede ser input o select."""
+    if not form:
+        return None
+    for name in ("job[job_id]", "job_id"):
+        el = form.find(["input", "select"], {"name": name})
+        if not el:
+            continue
+        if el.name == "select":
+            opt = el.find("option", selected=True) or el.find("option")
+            if opt and opt.get("value"):
+                return opt.get("value")
+        elif el.get("value"):
+            return el.get("value")
+    return None
+
+
 def _marking_csrf_and_job(html):
     soup = BeautifulSoup(html, "html.parser")
     form = soup.find("form", id="web-marking-form")
     csrf = None
-    job_id = JOB_ID
     if form:
         token = form.find("input", {"name": "authenticity_token"})
         if token and token.get("value"):
             csrf = token.get("value")
-        job = form.find("input", {"name": "job_id"})
-        if job and job.get("value"):
-            job_id = job.get("value")
+    job_from_page = _job_id_from_form(form)
+    job_id = job_from_page or JOB_ID
     if not csrf:
         csrf = _csrf_from_html(html)
-    return csrf, job_id, soup
+    return csrf, job_id, bool(job_from_page), soup
 
 
 def _intercooler_id(soup, sentido):
@@ -199,7 +214,7 @@ def marcar(sentido="ENTRADA"):
     portal_url = f"{BUK_BASE}/static_pages/portal"
     portal = session.get(portal_url, allow_redirects=True)
     portal.raise_for_status()
-    csrf, job_id, soup = _marking_csrf_and_job(portal.text)
+    csrf, job_id, job_from_page, soup = _marking_csrf_and_job(portal.text)
     ic_id, ic_from_page = _intercooler_id(soup, sentido)
     marcaje_url = f"{BUK_BASE}/employee_portal/web_marking/marcaje?sentido={sentido}"
 
@@ -208,8 +223,7 @@ def marcar(sentido="ENTRADA"):
         ("authenticity_token", csrf),
         ("latitude", ""),
         ("longitude", ""),
-        ("job_id", job_id),
-        ("default_job_id", job_id),
+        ("job[job_id]", job_id),
     ]
     # El browser manda el form, los attrs de Intercooler, y el form otra vez.
     payload = (
@@ -255,6 +269,7 @@ def marcar(sentido="ENTRADA"):
         "ic-id": ic_id,
         "ic-id-from-page": ic_from_page,
         "job_id": job_id,
+        "job_id-from-page": job_from_page,
         "body": body_text,
     }
 
