@@ -1,4 +1,6 @@
+import hmac
 import os
+import re
 from urllib.parse import urljoin
 
 import requests
@@ -167,15 +169,45 @@ def _job_id_from_form(form):
     return None
 
 
+def _find_marking_form(soup):
+    """Busca el form de marcaje aunque Buk cambie su id: por id conocido, por el form que
+    contiene los botones de marcaje (o el que referencian con ic-include) o por el campo job[job_id]."""
+    form = soup.find("form", id="web-marking-form")
+    if form is not None:
+        return form
+    for el in soup.find_all(True):
+        attrs = el.attrs or {}
+        blob = " ".join(str(v) for k, v in attrs.items() if k in IC_ATTRS)
+        if "web_marking/marcaje" not in blob:
+            continue
+        parent = el.find_parent("form")
+        if parent is not None:
+            return parent
+        selector = str(attrs.get("ic-include") or "").strip()
+        if selector[:1] in ("#", ".") or selector == "form":
+            try:
+                target = soup.select_one(selector)
+            except Exception:
+                target = None
+            if target is not None:
+                found = target if target.name == "form" else (target.find("form") or target.find_parent("form"))
+                if found is not None:
+                    return found
+    job = soup.find(["input", "select"], {"name": "job[job_id]"})
+    if job is not None:
+        return job.find_parent("form")
+    return None
+
+
 def _marking_csrf_and_job(html):
     soup = BeautifulSoup(html, "html.parser")
-    form = soup.find("form", id="web-marking-form")
+    form = _find_marking_form(soup)
     csrf = None
-    if form:
+    if form is not None:
         token = form.find("input", {"name": "authenticity_token"})
         if token and token.get("value"):
             csrf = token.get("value")
-    job_from_page = _job_id_from_form(form)
+    job_from_page = _job_id_from_form(form) or _job_id_from_form(soup)
     job_id = job_from_page or JOB_ID
     if not csrf:
         csrf = _csrf_from_html(html)
@@ -198,8 +230,7 @@ def _intercooler_id(soup, sentido):
     return ("9" if sentido == "SALIDA" else "8"), False
 
 
-def marcar(sentido="ENTRADA"):
-    """POST alineado al cURL del navegador (form duplicado + ic-id de Intercooler)."""
+def _new_session():
     session = requests.Session()
     session.headers.update({
         # Mismo user-agent y client hints que el navegador que marca bien (Chrome móvil en Android).
@@ -210,6 +241,12 @@ def marcar(sentido="ENTRADA"):
         "sec-ch-ua-mobile": "?1",
         "sec-ch-ua-platform": '"Android"',
     })
+    return session
+
+
+def marcar(sentido="ENTRADA"):
+    """POST alineado al cURL del navegador (form duplicado + ic-id de Intercooler)."""
+    session = _new_session()
 
     ok, error = login(session)
     if not ok:
@@ -278,16 +315,97 @@ def marcar(sentido="ENTRADA"):
         "ic-id-from-page": ic_from_page,
         "job_id": job_id,
         "job_id-from-page": job_from_page,
-        "form-found": soup.find("form", id="web-marking-form") is not None,
+        "form-found": _find_marking_form(soup) is not None,
         "body": body_text,
     }
 
 
+def _secret_ok():
+    secret = request.args.get("secret")
+    if not secret and request.is_json:
+        body = request.get_json(silent=True)
+        if isinstance(body, dict):
+            secret = body.get("secret")
+    return isinstance(secret, str) and hmac.compare_digest(secret.encode(), APP_SECRET.encode())
+
+
+def _mask_tokens(text):
+    return re.sub(r"[A-Za-z0-9_\-+/=]{40,}", "<token>", text)
+
+
+def _portal_debug(html, final_url, needle):
+    """Resumen de la estructura del portal tal como lo recibe el servidor (sin tokens ni cookies)."""
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.find("title")
+
+    forms = []
+    for f in soup.find_all("form"):
+        fields = []
+        for el in f.find_all(["input", "select", "textarea", "button"]):
+            name = el.get("name")
+            value = el.get("value") or ""
+            if name == "authenticity_token" or len(value) > 40:
+                value = "<oculto>"
+            fields.append({"tag": el.name, "name": name, "type": el.get("type"), "value": value})
+        forms.append({
+            "id": f.get("id"),
+            "action": f.get("action"),
+            "method": f.get("method"),
+            "fields": fields[:30],
+        })
+
+    ic_elements = []
+    for el in soup.find_all(True):
+        attrs = el.attrs or {}
+        if not any(a in attrs for a in IC_ATTRS):
+            continue
+        parent = el.find_parent("form")
+        ic_elements.append({
+            "tag": el.name,
+            "id": attrs.get("id"),
+            "in_form": parent is not None,
+            "form_id": parent.get("id") if parent is not None else None,
+            "ic": {k: str(v)[:140] for k, v in attrs.items() if k.startswith(("ic-", "data-ic"))},
+        })
+
+    contexts = []
+    if needle:
+        for m in list(re.finditer(re.escape(needle), html))[:6]:
+            snippet = " ".join(html[max(0, m.start() - 120): m.end() + 120].split())
+            contexts.append(_mask_tokens(snippet))
+
+    return {
+        "final_url": final_url,
+        "title": title.get_text(strip=True) if title else None,
+        "length": len(html),
+        "has_meta_csrf": soup.find("meta", {"name": "csrf-token"}) is not None,
+        "marking_form_found": _find_marking_form(soup) is not None,
+        "forms": forms[:10],
+        "ic_elements": ic_elements[:25],
+        "needle": needle,
+        "needle_contexts": contexts,
+    }
+
+
+@app.route("/debug", methods=["GET"])
+def endpoint_debug():
+    """Hace login y devuelve la estructura del portal que ve el servidor. No marca nada."""
+    if not _secret_ok():
+        return jsonify({"ok": False, "error": "Unauthorized"}), 401
+    session = _new_session()
+    ok, error = login(session)
+    if not ok:
+        return jsonify({"ok": False, "error": error}), 500
+    portal = session.get(f"{BUK_BASE}/static_pages/portal", allow_redirects=True)
+    needle = request.args.get("buscar") or JOB_ID
+    info = _portal_debug(portal.text, portal.url, needle)
+    info.update({"ok": True, "status": portal.status_code})
+    return jsonify(info)
+
+
 @app.route("/marcar", methods=["POST", "GET"])
 def endpoint_marcar():
-    # Verificar secret
-    secret = request.args.get("secret") or request.json.get("secret") if request.is_json else request.args.get("secret")
-    if secret != APP_SECRET:
+    if not _secret_ok():
         return jsonify({"ok": False, "error": "Unauthorized"}), 401
 
     sentido = request.args.get("sentido", "ENTRADA").upper()
