@@ -179,8 +179,8 @@ def _intercooler_id(soup, sentido):
             str(v) for k, v in (el.attrs or {}).items() if k in IC_ATTRS
         )
         if needle in blob:
-            return str(i)
-    return "9" if sentido == "SALIDA" else "8"
+            return str(i), True
+    return ("9" if sentido == "SALIDA" else "8"), False
 
 
 def marcar(sentido="ENTRADA"):
@@ -200,7 +200,7 @@ def marcar(sentido="ENTRADA"):
     portal = session.get(portal_url, allow_redirects=True)
     portal.raise_for_status()
     csrf, job_id, soup = _marking_csrf_and_job(portal.text)
-    ic_id = _intercooler_id(soup, sentido)
+    ic_id, ic_from_page = _intercooler_id(soup, sentido)
     marcaje_url = f"{BUK_BASE}/employee_portal/web_marking/marcaje?sentido={sentido}"
 
     form_fields = [
@@ -243,13 +243,19 @@ def marcar(sentido="ENTRADA"):
     if resp.status_code in (200, 201, 204, 302):
         return {"ok": True, "sentido": sentido, "status": resp.status_code, "ic-id": ic_id}
 
-    title = BeautifulSoup(resp.text, "html.parser").find("title")
+    err_soup = BeautifulSoup(resp.text, "html.parser")
+    title = err_soup.find("title")
     summary = title.get_text(strip=True) if title else ""
+    # Texto visible de la respuesta de Buk, para ver por qué rechazó el marcaje.
+    body_text = " ".join(err_soup.get_text(" ", strip=True).split())[:400] or resp.text[:400]
     return {
         "ok": False,
         "error": f"HTTP {resp.status_code}: {summary or 'Buk'}",
         "sentido": sentido,
         "ic-id": ic_id,
+        "ic-id-from-page": ic_from_page,
+        "job_id": job_id,
+        "body": body_text,
     }
 
 
